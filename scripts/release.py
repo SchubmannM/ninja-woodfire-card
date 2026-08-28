@@ -263,37 +263,55 @@ def main() -> int:
             if available == tag:
                 break
         print(f"    installed={repo.get('installed_version')!r} available={available!r}")
-        if available != tag:
+        if available != tag and repo.get("installed_version") != tag:
             print(f"    HACS still cannot see {tag}. If this is the repo's first")
             print("    release, give it a moment and re-run, or use HACS ->")
             print("    Update information.")
             return 1
 
-        print("\n==> installing")
-        entity = find_update_entity(url, token)
-        if entity is None:
-            print("    no HACS update entity found for this repository;")
-            print("    install from the HACS UI instead")
-        else:
-            print(f"    {entity}")
-            try:
-                rest_service(url, token, "update", "install", entity_id=entity)
-                print("    requested")
-            except urllib.error.HTTPError as err:
-                print(f"    install failed ({err.code}); use the HACS UI")
+        already_installed = repo.get("installed_version") == tag
+        installed_now = False
 
-        for _ in range(10):
-            time.sleep(2)
-            after_url, after_tag = resource_tag(ha)
-            if after_tag and after_tag != before_tag:
-                break
+        if already_installed:
+            # Nothing to install. Calling update.install here returns a 500,
+            # because the update entity has no pending update — attempting it
+            # anyway and reporting "install failed" reads like a real problem.
+            print(f"\n==> installing\n    already on {tag}, nothing to install")
+        else:
+            print("\n==> installing")
+            entity = find_update_entity(url, token)
+            if entity is None:
+                print("    no HACS update entity found for this repository;")
+                print("    install from the HACS UI instead")
+            else:
+                print(f"    {entity}")
+                try:
+                    rest_service(url, token, "update", "install", entity_id=entity)
+                    print("    requested")
+                    installed_now = True
+                except urllib.error.HTTPError as err:
+                    print(f"    install failed ({err.code}); use the HACS UI")
+
+        after_url, after_tag = before_url, before_tag
+        if installed_now:
+            for _ in range(10):
+                time.sleep(2)
+                after_url, after_tag = resource_tag(ha)
+                if after_tag and after_tag != before_tag:
+                    break
 
         print("\n==> cache")
         print(f"    resource : {after_url or '(none)'}")
-        print(f"    cache tag: {before_tag or '(none)'} -> {after_tag or '(none)'}")
-        if after_tag and after_tag != before_tag:
+        if already_installed:
+            print(f"    cache tag: {after_tag or '(none)'} (unchanged — nothing "
+                  "was installed)")
+            print(f"    Home Assistant is already serving {tag}.")
+        elif after_tag and after_tag != before_tag:
+            print(f"    cache tag: {before_tag or '(none)'} -> {after_tag}")
             print("    changed, so browsers will refetch the file")
         else:
+            print(f"    cache tag: {before_tag or '(none)'} -> "
+                  f"{after_tag or '(none)'}")
             print("    UNCHANGED — browsers will keep serving the cached card.")
             print("    If the card is loaded from a manually added resource or")
             print("    from www/ rather than HACS, nothing rewrites the URL and")
