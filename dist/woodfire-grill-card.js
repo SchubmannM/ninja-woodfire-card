@@ -290,10 +290,6 @@ class WoodfireGrillCard extends HTMLElement {
     this._builtLang = null;
     this._lang = "en";
     this._L = stringsFor("en");
-    // Cached options/attrs from last build — used to detect when we *do* need
-    // to rebuild (e.g. select-options finally arrived, mode-dependent unit
-    // changed). Without this the inputs would never refresh ranges/options.
-    this._builtSig = "";
     // Open-state of the cook-config panel. We own this state and
     // mirror it to the DOM on every render — replaces an earlier
     // <details>-based design that had race conditions with re-renders.
