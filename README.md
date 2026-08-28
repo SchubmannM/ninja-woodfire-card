@@ -95,6 +95,50 @@ node test/i18n.test.mjs     # catches missing keys, typos and dropped {placehold
 open test/preview.html      # renders every language side by side, no HA needed
 ```
 
+## Releasing
+
+`scripts/release.py` publishes a release and rolls it out. Frontend cards
+differ from integrations in two ways that the script exists to handle:
+
+- **Home Assistant does not need restarting.** A card is served to the
+  browser, not imported into the Python process.
+- **Cache busting is HACS's job — but only once a release exists.** HACS
+  registers the resource as
+  `/hacsfiles/woodfire-grill-card/woodfire-grill-card.js?hacstag=<repoid><version>`
+  and moves that tag when the version changes, so the browser sees a new URL
+  and refetches. While a repository has no releases HACS tracks the branch
+  instead and the tag never moves — which is exactly when a "why am I still
+  seeing the old card" afternoon happens.
+
+```bash
+# once: HA profile -> Security -> Long-lived access tokens
+cat > .env.deploy <<'EOF'
+HA_URL=https://your-ha-host
+HA_TOKEN=<token>
+EOF
+
+python3 scripts/release.py                   # release + install + verify cache tag
+python3 scripts/release.py --reload-browsers # also reload open dashboards
+python3 scripts/release.py --dry-run
+```
+
+`const VERSION` in `dist/woodfire-grill-card.js` is the single source of truth;
+the tag is derived from it. The script refuses to ship a card that fails
+`node --check` or the i18n tests, makes HACS re-read the repository, installs,
+and then reports whether the resource's cache tag actually changed — the one
+check that tells you a browser will see the new file.
+
+Two caches it cannot reach for you:
+
+- **Browser** — hard reload (Cmd/Ctrl+Shift+R). `--reload-browsers` does this
+  for connected dashboards if [browser_mod](https://github.com/thomasloven/hass-browser_mod)
+  is installed.
+- **Companion app** — Settings → Companion app → *Reset frontend cache*.
+
+Requires no Python packages: it talks to Home Assistant over REST and a small
+stdlib websocket client (`scripts/_ws.py`), because HACS registers no services
+and "re-read the repository" is websocket-only.
+
 ## Status & support
 
 A personal project published as-is. There is **no warranty and no
