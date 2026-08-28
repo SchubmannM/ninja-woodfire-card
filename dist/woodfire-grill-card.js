@@ -9,7 +9,7 @@
  *   dsn: <your grill's DSN>
  */
 
-const VERSION = "0.17.0";
+const VERSION = "0.18.0";
 const INTEGRATION_PLATFORM = "ninja_woodfire";
 console.info(
   `%c WOODFIRE-GRILL-CARD %c ${VERSION} `,
@@ -113,6 +113,11 @@ const TRANSLATIONS = {
     pending: { start: "Starting\u2026", power: "Waking\u2026", stop: "Stopping\u2026", skip: "Skipping\u2026" },
     button: { power: "Power on", start: "Start", stop: "Stop", skip: "Skip preheat" },
     temp: { grill: "Grill", air: "Air", smoke: "Smoke", lid: "Lid" },
+    // The three heat levels of grill mode. The integration's setpoint sensor
+    // reports the firmware's own spelling ("Lo"/"Med"/"Hi"), so both it and
+    // the segmented control are translated through this one table — otherwise
+    // the header and the control below it disagree.
+    level: { lo: "Lo", med: "Med", hi: "High", high: "High" },
     lid: { open: "open", closed: "closed" },
     probe: { name: "Probe {n}", target: "Probe {n} target" },
     control: {
@@ -124,7 +129,8 @@ const TRANSLATIONS = {
       smoke: "Smoke (Woodfire)",
       skipPreheat: "Skip preheat",
     },
-    progress: { preheat: "Preheating", preheatPct: "Preheating {pct}%" },
+    progress: { preheat: "Preheating", preheatPct: "Preheating {pct}%",
+                label: "Cook progress" },
   },
 
   de: {
@@ -191,6 +197,7 @@ const TRANSLATIONS = {
     pending: { start: "Startet\u2026", power: "Aufwecken\u2026", stop: "Stoppt\u2026", skip: "Springt\u2026" },
     button: { power: "Einschalten", start: "Start", stop: "Stopp", skip: "Vorheizen \u00fcberspringen" },
     temp: { grill: "Grill", air: "Luft", smoke: "Rauch", lid: "Deckel" },
+    level: { lo: "Niedrig", med: "Mittel", hi: "Hoch", high: "Hoch" },
     lid: { open: "offen", closed: "zu" },
     probe: { name: "Sonde {n}", target: "Sonde {n} Ziel" },
     control: {
@@ -202,7 +209,8 @@ const TRANSLATIONS = {
       smoke: "Rauch (Woodfire)",
       skipPreheat: "Vorheizen \u00fcberspringen",
     },
-    progress: { preheat: "Vorheizen", preheatPct: "Vorheizen {pct}%" },
+    progress: { preheat: "Vorheizen", preheatPct: "Vorheizen {pct}%",
+                label: "Garfortschritt" },
   },
 };
 
@@ -250,20 +258,23 @@ const ICON_FOR_STATE = {
 
 
 
+// Status colours are referenced by token, never by literal. The tokens are
+// declared on :host in _styles() — see the note there on what a theme can
+// override and why some of them defer to Home Assistant's own palette.
 const COLOR_FOR_STATE = {
-  idle: "var(--disabled-color)",
-  preheat: "#ff9800",
-  preheating: "#ff9800",
-  heat: "#e74c3c",
-  cooking: "#e74c3c",
-  cook: "#e74c3c",
-  rest: "#3498db",
-  resting: "#3498db",
-  done: "#4caf50",
-  error: "#f44336",
-  "powered OFF": "var(--disabled-color)",
-  powered_off: "var(--disabled-color)",
-  off: "var(--disabled-color)",
+  idle: "var(--wf-idle)",
+  preheat: "var(--wf-preheat)",
+  preheating: "var(--wf-preheat)",
+  heat: "var(--wf-cooking)",
+  cooking: "var(--wf-cooking)",
+  cook: "var(--wf-cooking)",
+  rest: "var(--wf-rest)",
+  resting: "var(--wf-rest)",
+  done: "var(--wf-done)",
+  error: "var(--wf-error)",
+  "powered OFF": "var(--wf-idle)",
+  powered_off: "var(--wf-idle)",
+  off: "var(--wf-idle)",
 };
 
 const escapeHtml = (s) => String(s ?? "")
@@ -307,6 +318,9 @@ class WoodfireGrillCard extends HTMLElement {
     // momentarily mismatched. We hide their values for ~1.5s after
     // a mode change so the user doesn't see stale numbers.
     this._modeTransitionUntil = 0;     // unix ms; values muted while now < this
+    // Trailing commit for the heat control's keyboard path — see the note in
+    // _renderTempControl on why arrow keys do not command the grill directly.
+    this._segCommitTimer = null;
   }
 
   setConfig(config) {
@@ -402,6 +416,7 @@ class WoodfireGrillCard extends HTMLElement {
   disconnectedCallback() {
     if (this._tickTimer) clearInterval(this._tickTimer);
     if (this._renderTimer) clearTimeout(this._renderTimer);
+    if (this._segCommitTimer) clearTimeout(this._segCommitTimer);
   }
 
   _scheduleRender() {
@@ -416,8 +431,30 @@ class WoodfireGrillCard extends HTMLElement {
     return 8;
   }
 
+  /**
+   * What the card picker drops into the dashboard when you click the card.
+   *
+   * There is nothing to fill in: `dsn` is optional and only disambiguates an
+   * account with more than one grill, so the empty config is the right one
+   * for almost everybody. Without this, Home Assistant cannot add the card
+   * without dropping the user into the YAML editor.
+   */
+  static getStubConfig() {
+    return {};
+  }
+
   _findEntity(domain, key) {
     if (!this._hass) return null;
+    // Nothing to find if the integration is not set up, and saying so early
+    // matters: `preview: true` renders this card in everyone's card picker,
+    // including people who have never heard of the grill. Without this, each
+    // of ~25 keys walks the whole entity registry twice and hass.states once,
+    // once a second, for as long as the picker is open. Misses are not
+    // cached, so the scan repeats in full every tick.
+    const components = this._hass.config && this._hass.config.components;
+    if (Array.isArray(components) && !components.includes(INTEGRATION_PLATFORM)) {
+      return null;
+    }
     const dsn = this._resolveDsn() || "";
     const dsnLow = dsn.toLowerCase();
     // With no DSN (single-grill auto-discovery) the unique_id match cannot
@@ -713,7 +750,8 @@ class WoodfireGrillCard extends HTMLElement {
       const isLevel = typeof setpointDisplay === "string" &&
                       isNaN(parseFloat(setpointDisplay));
       sub += isLevel
-        ? escapeHtml(setpointDisplay)
+        ? escapeHtml(this._L.level[String(setpointDisplay).toLowerCase()]
+                     || setpointDisplay)
         : `${setpointDisplay}${cookMode === "grill" ? "" : "°C"}`;
     }
     // The cook timer counts down even during preheat (firmware
@@ -756,8 +794,14 @@ class WoodfireGrillCard extends HTMLElement {
     const advisoryEl = this.shadowRoot.querySelector("#advisory");
     if (advisoryEl) {
       if (advisoryText) {
-        advisoryEl.textContent = advisoryText;
+        // Show first, then set the text. A display:none element is out of the
+        // accessibility tree, so text written before it is revealed may never
+        // be announced. And `_setText` rather than a bare assignment: this is
+        // an aria-live region and `textContent =` replaces the node even when
+        // the string is identical, which at one render per second is a
+        // screen reader repeating "Time to flip" every second.
         advisoryEl.style.display = "flex";
+        this._setText("advisory", advisoryText);
       } else {
         advisoryEl.style.display = "none";
       }
@@ -782,10 +826,12 @@ class WoodfireGrillCard extends HTMLElement {
           this._setStyle("progress-fill", "width",
             preheatPct != null ? `${preheatPct}%` : "100%");
           bar.classList.add("preheat-mode");
-          this._setText("progress-label",
-            preheatPct != null
-              ? fill(this._L.progress.preheatPct, { pct: Math.round(preheatPct) })
-              : this._L.progress.preheat);
+          const preheatLabel = preheatPct != null
+            ? fill(this._L.progress.preheatPct, { pct: Math.round(preheatPct) })
+            : this._L.progress.preheat;
+          this._setText("progress-label", preheatLabel);
+          bar.setAttribute("aria-valuenow", Math.round(preheatPct ?? 100));
+          bar.setAttribute("aria-valuetext", preheatLabel);
         } else {
           bar.classList.remove("preheat-mode");
           let pct = 0;
@@ -795,8 +841,12 @@ class WoodfireGrillCard extends HTMLElement {
               ((totalSeconds - remaining) / totalSeconds) * 100));
           }
           this._setStyle("progress-fill", "width", `${pct}%`);
-          this._setText("progress-label",
-            remaining > 0 ? fmtTime(remaining) : "");
+          const cookLabel = remaining > 0 ? fmtTime(remaining) : "";
+          this._setText("progress-label", cookLabel);
+          bar.setAttribute("aria-valuenow", Math.round(pct));
+          bar.setAttribute("aria-valuetext",
+            cookLabel ? fill(this._L.header.endsIn, { time: cookLabel })
+                      : `${Math.round(pct)}%`);
         }
       }
     }
@@ -809,7 +859,7 @@ class WoodfireGrillCard extends HTMLElement {
     const lidIconEl = this.shadowRoot.querySelector("#lid-icon");
     if (lidIconEl) {
       lidIconEl.setAttribute("icon", lidOpen ? "mdi:square-rounded-outline" : "mdi:square-rounded");
-      lidIconEl.style.color = lidOpen ? "#ff9800" : "#4caf50";
+      lidIconEl.style.color = lidOpen ? "var(--wf-preheat)" : "var(--wf-done)";
     }
 
     // ----- Probes -----
@@ -818,23 +868,21 @@ class WoodfireGrillCard extends HTMLElement {
 
     // ----- Unavailable banner -----
     const banner = this.shadowRoot.querySelector("#unavail-banner");
-    const bannerText = this.shadowRoot.querySelector("#unavail-text");
     if (banner) {
       if (this._dsnAmbiguity && this._dsnAmbiguity.length > 1) {
         // Several grills and no `dsn` to choose between them. Say so instead
         // of rendering one at random — the card has action buttons, and
         // guessing would control the wrong appliance.
         banner.style.display = "flex";
-        if (bannerText) bannerText.textContent =
-          fill(this._L.banner.ambiguous, { dsns: this._dsnAmbiguity.join(", ") });
+        // `_setText`, not a bare assignment — see the advisory above.
+        this._setText("unavail-text",
+          fill(this._L.banner.ambiguous, { dsns: this._dsnAmbiguity.join(", ") }));
       } else if (!integrationLoaded) {
         banner.style.display = "flex";
-        if (bannerText) bannerText.textContent =
-          this._L.banner.notLoaded;
+        this._setText("unavail-text", this._L.banner.notLoaded);
       } else if (!cloudReachable) {
         banner.style.display = "flex";
-        if (bannerText) bannerText.textContent =
-          this._L.banner.unreachable;
+        this._setText("unavail-text", this._L.banner.unreachable);
       } else {
         banner.style.display = "none";
       }
@@ -947,9 +995,13 @@ class WoodfireGrillCard extends HTMLElement {
     if (value == null) {
       cell.classList.add("dim");
       if (valueEl) valueEl.textContent = "—";
-      if (iconEl) iconEl.style.color = "var(--disabled-color)";
+      if (iconEl) iconEl.style.color = "var(--wf-idle)";
     } else {
       cell.classList.remove("dim");
+      // Clear the grey rather than leaving it, which reveals the tile's own
+      // colour from the stylesheet again. An icon greyed once when a reading
+      // went missing used to stay grey for the life of the card.
+      if (iconEl) iconEl.style.color = "";
       if (valueEl) valueEl.textContent = `${Math.round(value * 10) / 10}${unit}`;
     }
   }
@@ -969,14 +1021,28 @@ class WoodfireGrillCard extends HTMLElement {
     const progress = this._num("sensor", `probe${k}_progress`, 0);
     const active = this._bool("binary_sensor", `probe${k}_active`);
     const pct = Math.max(0, Math.min(100, progress));
-    const color = pct >= 100 ? "#4caf50" : pct >= 80 ? "#ff9800" : "#e74c3c";
+    const color = pct >= 100 ? "var(--wf-done)"
+                : pct >= 80  ? "var(--wf-preheat)"
+                             : "var(--wf-cooking)";
     block.querySelector(".probe-name").innerHTML =
       `${fill(this._L.probe.name, { n: uiIdx })}${active ? ' <span class="dot"></span>' : ""}`;
     block.querySelector(".probe-stats").innerHTML =
       `${temp != null ? Math.round(temp * 10) / 10 + "°C" : "—"}${target ? ` → <strong>${target}°C</strong>` : ""} (${Math.round(pct)}%)`;
-    const fill = block.querySelector(".probe-fill");
-    fill.style.width = `${pct}%`;
-    fill.style.background = color;
+    const track = block.querySelector(".probe-bar");
+    if (track) {
+      track.setAttribute("aria-valuenow", Math.round(pct));
+      track.setAttribute("aria-valuetext",
+        temp != null && target
+          ? `${Math.round(temp * 10) / 10}\u00b0C / ${target}\u00b0C`
+          : `${Math.round(pct)}%`);
+    }
+    // Not `fill` — that is the module-level placeholder helper, used a few
+    // lines up. A `const fill` here shadows it for the whole function body,
+    // so the call above lands in the temporal dead zone and every render
+    // throws the moment a probe is plugged in.
+    const fillEl = block.querySelector(".probe-fill");
+    fillEl.style.width = `${pct}%`;
+    fillEl.style.background = color;
     const icon = block.querySelector("ha-icon");
     if (icon) icon.style.color = color;
   }
@@ -1137,7 +1203,8 @@ class WoodfireGrillCard extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>${this._styles()}</style>
       <ha-card>
-        <div id="unavail-banner" class="unavail-banner" style="display:none">
+        <div id="unavail-banner" class="unavail-banner" role="status"
+             aria-live="polite" style="display:none">
           <ha-icon icon="mdi:cloud-off-outline"></ha-icon>
           <span id="unavail-text">${L.banner.unreachableShort}</span>
         </div>
@@ -1149,31 +1216,36 @@ class WoodfireGrillCard extends HTMLElement {
           </div>
         </div>
 
-        <div class="progress-bar" style="display:none">
+        <div class="progress-bar" role="progressbar" aria-valuemin="0"
+             aria-valuemax="100" aria-label="${escapeHtml(L.progress.label)}"
+             style="display:none">
           <div id="progress-fill" class="progress-fill"></div>
           <div id="progress-label" class="progress-label"></div>
         </div>
 
-        <div id="advisory" class="advisory" style="display:none"></div>
+        <!-- "Time to flip", "Add food" and friends are the one thing on this
+             card that is worth interrupting a screen reader for. -->
+        <div id="advisory" class="advisory" role="status" aria-live="polite"
+             style="display:none"></div>
 
         <div class="temps">
           <div id="grill-temp" class="temp">
-            <ha-icon icon="mdi:thermometer" style="--mdc-icon-size:28px;color:#e74c3c"></ha-icon>
+            <ha-icon icon="mdi:thermometer" class="temp-icon"></ha-icon>
             <div class="temp-label">${L.temp.grill}</div>
             <div class="temp-value">—</div>
           </div>
           <div id="air-temp" class="temp">
-            <ha-icon icon="mdi:thermometer-low" style="--mdc-icon-size:28px;color:#f39c12"></ha-icon>
+            <ha-icon icon="mdi:thermometer-low" class="temp-icon"></ha-icon>
             <div class="temp-label">${L.temp.air}</div>
             <div class="temp-value">—</div>
           </div>
           <div id="smoke-temp" class="temp">
-            <ha-icon icon="mdi:smoke" style="--mdc-icon-size:28px;color:#7f8c8d"></ha-icon>
+            <ha-icon icon="mdi:smoke" class="temp-icon"></ha-icon>
             <div class="temp-label">${L.temp.smoke}</div>
             <div class="temp-value">—</div>
           </div>
           <div class="temp">
-            <ha-icon id="lid-icon" icon="mdi:square-rounded" style="--mdc-icon-size:28px"></ha-icon>
+            <ha-icon id="lid-icon" icon="mdi:square-rounded" class="temp-icon"></ha-icon>
             <div class="temp-label">${L.temp.lid}</div>
             <div id="lid-value" class="temp-value">—</div>
           </div>
@@ -1185,7 +1257,9 @@ class WoodfireGrillCard extends HTMLElement {
             <div class="probe-name">${fill(L.probe.name, { n: 1 })}</div>
             <div class="probe-stats"></div>
           </div>
-          <div class="probe-bar"><div class="probe-fill"></div></div>
+          <div class="probe-bar" role="progressbar" aria-valuemin="0"
+               aria-valuemax="100"
+               aria-label="${escapeHtml(fill(L.probe.name, { n: 1 }))}"><div class="probe-fill"></div></div>
         </div>
         <div id="probe-2" class="probe" style="display:none">
           <ha-icon icon="mdi:thermometer-probe" style="--mdc-icon-size:24px"></ha-icon>
@@ -1193,7 +1267,9 @@ class WoodfireGrillCard extends HTMLElement {
             <div class="probe-name">${fill(L.probe.name, { n: 2 })}</div>
             <div class="probe-stats"></div>
           </div>
-          <div class="probe-bar"><div class="probe-fill"></div></div>
+          <div class="probe-bar" role="progressbar" aria-valuemin="0"
+               aria-valuemax="100"
+               aria-label="${escapeHtml(fill(L.probe.name, { n: 2 }))}"><div class="probe-fill"></div></div>
         </div>
 
         <div class="control">
@@ -1378,25 +1454,96 @@ class WoodfireGrillCard extends HTMLElement {
     const wantVariant = isHeatLevel ? "heat" : "slider";
     const variantChanged = slot.dataset.variant !== wantVariant;
     if (variantChanged) {
+      // A heat level queued a moment ago has no meaning in a °C mode — the
+      // integration would clamp "3" into a legal but unintended temperature.
+      clearTimeout(this._segCommitTimer);
+      this._segCommitTimer = null;
       labelEl.textContent = isHeatLevel
         ? this._L.control.heat
         : `${this._L.control.temp}${tempUnit ? ` (${tempUnit})` : ""}`;
 
       if (isHeatLevel) {
+        // A radiogroup, not three buttons: the three levels are one choice,
+        // and a screen reader should say "Med, 2 of 3" rather than reading
+        // them as unrelated controls. Roving tabindex keeps the group a
+        // single tab stop, with the arrows moving inside it — the pattern
+        // Home Assistant's own segmented controls use.
         slot.innerHTML = `
-          <div id="ctl-heat" class="seg-group">
-            <button type="button" class="seg" data-val="1">Lo</button>
-            <button type="button" class="seg" data-val="2">Med</button>
-            <button type="button" class="seg" data-val="3">High</button>
+          <div id="ctl-heat" class="seg-group" role="radiogroup"
+               aria-label="${escapeHtml(this._L.control.heat)}">
+            <button type="button" role="radio" aria-checked="false" tabindex="-1"
+                    class="seg" data-val="1">${escapeHtml(this._L.level.lo)}</button>
+            <button type="button" role="radio" aria-checked="false" tabindex="-1"
+                    class="seg" data-val="2">${escapeHtml(this._L.level.med)}</button>
+            <button type="button" role="radio" aria-checked="false" tabindex="-1"
+                    class="seg" data-val="3">${escapeHtml(this._L.level.high)}</button>
           </div>
         `;
-        slot.querySelectorAll("button.seg").forEach(btn => {
-          btn.addEventListener("click", () => {
-            if (btn.hasAttribute("disabled")) return;
-            const v = parseInt(btn.dataset.val, 10);
-            slot.querySelectorAll("button.seg").forEach(b =>
-              b.classList.toggle("active", b === btn));
-            this._setNumber("cook_temp", v);
+        const segs = slot.querySelectorAll("button.seg");
+        const mark = (btn) => segs.forEach(b => {
+          const on = b === btn;
+          b.classList.toggle("active", on);
+          b.setAttribute("aria-checked", String(on));
+          b.setAttribute("tabindex", on ? "0" : "-1");
+        });
+        // Selection follows focus, as a radiogroup should — but each
+        // selection is a cook command to a lit grill, and mid-cook the
+        // firmware has no "change the temperature" call: the integration
+        // re-issues the *entire* cook payload and then burst-polls. Holding
+        // an arrow key at keyboard auto-repeat would fire one of those per
+        // repeat. So the highlight moves immediately and the command trails
+        // it, coalescing a run of keypresses into the level you stopped on.
+        // Clicks are one deliberate act each and go straight through.
+        const commit = (v) => {
+          // Cancel first. A click is a deliberate, final choice, so it has to
+          // win over a keyboard commit still in flight — otherwise arrowing
+          // to Med and then clicking High sends 3 immediately and 2 four
+          // hundred milliseconds later, and the grill settles on Med with the
+          // card agreeing, because Home Assistant confirmed the level the
+          // stale timer sent.
+          clearTimeout(this._segCommitTimer);
+          this._segCommitTimer = null;
+          this._setNumber("cook_temp", v);
+        };
+        const commitSoon = (v) => {
+          clearTimeout(this._segCommitTimer);
+          this._segCommitTimer = setTimeout(() => commit(v), 400);
+        };
+        const choose = (btn, viaKeyboard) => {
+          if (btn.hasAttribute("disabled")) return;
+          mark(btn);
+          const v = parseInt(btn.dataset.val, 10);
+          if (viaKeyboard) commitSoon(v);
+          else commit(v);
+        };
+        // Step to the next *enabled* level. A mode whose range excludes a
+        // level leaves that button disabled; arrowing onto it would strand
+        // the user rather than skip it.
+        const nextEnabled = (from, step) => {
+          for (let n = 1; n <= segs.length; n++) {
+            const at = (from + step * n) % segs.length;
+            const candidate = segs[(at + segs.length) % segs.length];
+            if (!candidate.hasAttribute("disabled")) return candidate;
+          }
+          return null;
+        };
+        const firstEnabled = (order) => order.find(b => !b.hasAttribute("disabled")) || null;
+        segs.forEach((btn, i) => {
+          btn.addEventListener("click", () => choose(btn, false));
+          btn.addEventListener("keydown", (e) => {
+            const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1
+                       : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1
+                       : 0;
+            let next = null;
+            if (step) next = nextEnabled(i, step);
+            else if (e.key === "Home") next = firstEnabled([...segs]);
+            else if (e.key === "End") next = firstEnabled([...segs].reverse());
+            if (!next || next === btn) return;
+            // Only once we know we are handling it — otherwise a blocked
+            // arrow key silently stops scrolling the page as well.
+            e.preventDefault();
+            next.focus();
+            choose(next, true);
           });
         });
       } else {
@@ -1427,15 +1574,30 @@ class WoodfireGrillCard extends HTMLElement {
 
     // Patch values inside the active variant.
     if (isHeatLevel) {
-      slot.querySelectorAll("button.seg").forEach(btn => {
+      const segs = slot.querySelectorAll("button.seg");
+      const usable = (btn) => {
         const v = parseInt(btn.dataset.val, 10);
-        btn.classList.toggle("active", !inModeTransition && v === tempVal);
-        if (inModeTransition || v < tempMin || v > tempMax) {
-          btn.setAttribute("disabled", "");
-        } else {
-          btn.removeAttribute("disabled");
-        }
+        return !inModeTransition && v >= tempMin && v <= tempMax;
+      };
+      segs.forEach(btn => {
+        const v = parseInt(btn.dataset.val, 10);
+        const on = !inModeTransition && v === tempVal;
+        btn.classList.toggle("active", on);
+        btn.setAttribute("aria-checked", String(on));
+        btn.toggleAttribute("disabled", !usable(btn));
       });
+      // A radiogroup is one tab stop. Normally that is the selected level;
+      // with nothing selected it falls to the first level the current mode
+      // actually allows — not simply the first, which may be disabled and
+      // therefore unfocusable, leaving the group with no tab stop at all.
+      // Checked *and* focusable: a setpoint outside the current mode's range
+      // leaves its button both checked and disabled, and handing the group's
+      // only tab stop to a disabled button leaves it with none.
+      const stop = [...segs].find(b => b.getAttribute("aria-checked") === "true"
+                                       && usable(b))
+                || [...segs].find(usable);
+      segs.forEach(btn =>
+        btn.setAttribute("tabindex", btn === stop ? "0" : "-1"));
     } else {
       const tempInput = slot.querySelector("#ctl-temp");
       const badge = slot.querySelector("#ctl-temp-badge");
@@ -1511,7 +1673,59 @@ class WoodfireGrillCard extends HTMLElement {
 
   _styles() {
     return `
-      :host { display: block; }
+      /* ------------------------------------------------------------------
+         Status colours.
+
+         Every colour in the card resolves through one of these, so a theme
+         can restyle it without the card knowing, and so the palette is
+         stated in one place rather than scattered across 28 literals.
+
+         Where Home Assistant already has a semantic equivalent the token
+         defers to it — done is HA's success, error is HA's error — because
+         those are the colours the rest of the dashboard uses for the same
+         meaning, and a theme that has tuned them for its own dark mode
+         should win. Where it has none, the card's own palette is the
+         fallback: "cooking" is fire-red because this is a grill, not
+         because red means danger.
+
+         --woodfire-*-color are the override hooks; nothing inside the card
+         sets them.
+         ------------------------------------------------------------------ */
+      :host {
+        display: block;
+        --wf-cooking: var(--woodfire-cooking-color, #e74c3c);
+        --wf-preheat: var(--woodfire-preheat-color, var(--warning-color, #ff9800));
+        --wf-done:    var(--woodfire-done-color,    var(--success-color, #4caf50));
+        --wf-rest:    var(--woodfire-rest-color,    var(--info-color, #3498db));
+        --wf-error:   var(--woodfire-error-color,   var(--error-color, #f44336));
+        /* Follows preheat rather than standing alone: the two are a shade
+           apart, and letting one track --warning-color while the other did
+           not would put an orange advisory border next to a preheat bar in
+           whatever colour the theme chose. */
+        --wf-warn:    var(--woodfire-warn-color,    var(--wf-preheat));
+        --wf-smoke:   var(--woodfire-smoke-color,   #7f8c8d);
+        --wf-idle:    var(--woodfire-idle-color,    var(--disabled-color));
+
+        /* The action buttons are their own colours, not the status ones they
+           happen to resemble. Recolouring "done" should not recolour Start.
+           They are also darker than the status palette on purpose: these are
+           the only place the card puts text on a saturated fill, and the
+           lighter shades fall short of 4.5:1 against white. */
+        --wf-action-start: var(--woodfire-start-color, #2e7d32);
+        --wf-action-stop:  var(--woodfire-stop-color,  #c0392b);
+        --wf-action-skip:  var(--woodfire-skip-color,  #2471a3);
+        /* Text sitting on one of those. Deliberately not
+           --text-primary-color: that one means "text on --primary-color",
+           and Home Assistant's dark theme sets it near-black, which is not
+           what belongs on a saturated red Stop button. */
+        --wf-on-status: var(--woodfire-on-status-color, #fff);
+        /* Banner washes. Kept as their own tokens rather than derived, so
+           they stay legible on a dark card without needing colour-mix. */
+        --wf-alert-fg:     var(--woodfire-alert-color, #e74c3c);
+        --wf-alert-bg:     var(--woodfire-alert-background, rgba(231, 76, 60, 0.15));
+        --wf-alert-border: var(--woodfire-alert-border, rgba(231, 76, 60, 0.4));
+        --wf-advisory-bg:  var(--woodfire-advisory-background, rgba(243, 156, 18, 0.15));
+      }
       ha-card { padding: 0; overflow: hidden; }
       .header {
         display: flex; align-items: center; gap: 16px;
@@ -1531,24 +1745,35 @@ class WoodfireGrillCard extends HTMLElement {
         background: var(--divider-color); border-radius: 11px; overflow: hidden;
       }
       .progress-fill {
-        height: 100%; background: linear-gradient(90deg, #f39c12, #e74c3c);
+        height: 100%; background: linear-gradient(90deg, var(--wf-warn), var(--wf-cooking));
         transition: width 1s linear;
       }
       /* Preheat: solid orange + soft pulse so it can't be confused
          with cook progress. */
       .progress-bar.preheat-mode .progress-fill {
-        background: #ff9800;
+        background: var(--wf-preheat);
         animation: preheat-pulse 1.6s ease-in-out infinite;
       }
       @keyframes preheat-pulse {
         0%, 100% { opacity: 0.55; }
         50%      { opacity: 1; }
       }
+      /* The label sits over two very different backgrounds at once — the
+         warm gradient on the left of the bar and the bare track on the
+         right — and which half it lands on changes as the cook runs.
+         mix-blend-mode: difference used to handle that, but it inverts
+         against the track rather than contrasting with it, leaving the
+         countdown near-invisible on a light theme. A halo in the card's own
+         background colour reads on both halves, in both themes. */
       .progress-label {
         position: absolute; inset: 0;
         display: flex; align-items: center; justify-content: center;
         font-size: 0.85em; font-weight: 600;
-        color: var(--primary-text-color); mix-blend-mode: difference;
+        color: var(--primary-text-color);
+        text-shadow:
+          0 0 4px var(--card-background-color),
+          0 0 4px var(--card-background-color),
+          0 0 2px var(--card-background-color);
       }
       .temps {
         display: grid; grid-template-columns: repeat(4, 1fr);
@@ -1560,6 +1785,14 @@ class WoodfireGrillCard extends HTMLElement {
         background: var(--secondary-background-color);
       }
       .temp.dim { opacity: 0.4; }
+      /* Each tile's colour lives here rather than inline on the element,
+         because _setTempCell clears the inline colour when a reading comes
+         back (see the note there). Inline, that clear would take the tile's
+         own colour with it. */
+      .temp-icon { --mdc-icon-size: 28px; }
+      #grill-temp .temp-icon { color: var(--wf-cooking); }
+      #air-temp .temp-icon { color: var(--wf-warn); }
+      #smoke-temp .temp-icon { color: var(--wf-smoke); }
       .temp-label {
         font-size: 0.75em; color: var(--secondary-text-color); margin-top: 2px;
       }
@@ -1571,7 +1804,7 @@ class WoodfireGrillCard extends HTMLElement {
       .probe-name { font-weight: 500; display: flex; align-items: center; gap: 6px; }
       .dot {
         display: inline-block; width: 8px; height: 8px;
-        border-radius: 50%; background: #e74c3c;
+        border-radius: 50%; background: var(--wf-cooking);
         animation: pulse 1.5s infinite;
       }
       @keyframes pulse { 50% { opacity: 0.4; } }
@@ -1655,21 +1888,24 @@ class WoodfireGrillCard extends HTMLElement {
       .unavail-banner {
         display: flex; align-items: center; gap: 8px;
         padding: 10px 16px;
-        background: rgba(231, 76, 60, 0.15);
-        border-bottom: 1px solid rgba(231, 76, 60, 0.4);
+        background: var(--wf-alert-bg);
+        border-bottom: 1px solid var(--wf-alert-border);
         color: var(--primary-text-color);
         font-size: 0.9em;
       }
       .unavail-banner ha-icon {
         --mdc-icon-size: 18px;
-        color: #e74c3c;
+        /* The banner's own foreground, not --wf-cooking: its background and
+           border are already independent tokens, and an icon that only
+           followed one of the three would come apart under any override. */
+        color: var(--wf-alert-fg);
       }
       .advisory {
         margin: 0 16px 12px;
         padding: 10px 14px;
         border-radius: 8px;
-        background: rgba(243, 156, 18, 0.15);
-        border-left: 4px solid #f39c12;
+        background: var(--wf-advisory-bg);
+        border-left: 4px solid var(--wf-warn);
         color: var(--primary-text-color);
         font-weight: 600;
         display: flex; align-items: center; gap: 8px;
@@ -1714,9 +1950,13 @@ class WoodfireGrillCard extends HTMLElement {
       /* See note on summary > *. ha-icon's shadow DOM can intercept the
          click and stop it bubbling to the <button>'s click handler. */
       .btn > * { pointer-events: none; }
-      .btn-start { background: #4caf50; color: white; }
-      .btn-stop { background: #e74c3c; color: white; }
-      .btn-skip { background: #3498db; color: white; }
+      .btn-start { background: var(--wf-action-start); color: var(--wf-on-status); }
+      .btn-stop { background: var(--wf-action-stop); color: var(--wf-on-status); }
+      .btn-skip { background: var(--wf-action-skip); color: var(--wf-on-status); }
+      .btn:focus-visible, .seg:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: 2px;
+      }
     `;
   }
 }
@@ -1728,5 +1968,7 @@ window.customCards.push({
   type: "woodfire-grill-card",
   name: "Ninja Woodfire Grill",
   description: "Compact Ninja Woodfire dashboard with live timer and one-tap controls.",
-  preview: false,
+  // The picker renders a live preview against the real `hass`, which needs no
+  // configuration now that the grill is discovered rather than declared.
+  preview: true,
 });

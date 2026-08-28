@@ -28,9 +28,14 @@ dependency means a CDN request from someone's dashboard.
 node --check dist/woodfire-grill-card.js   # syntax
 node test/i18n.test.mjs                    # translations
 node test/discovery.test.mjs               # grill auto-discovery
-open test/preview.html                     # render it, no HA needed
+node test/render.test.mjs                  # rendering, against a stub shadow root
+python3 -m http.server 8791                # then /test/preview.html — no HA needed
 python3 scripts/release.py                 # release + roll out
 ```
+
+Serve the preview rather than opening it as a `file://` path — browsers
+differ on what a page loaded from `file://` may pull in from a sibling file,
+and Safari in particular will not. `.claude/launch.json` starts the server.
 
 Tests are plain `node` with no dependencies; the release script is Python
 stdlib only. Nothing here needs installing.
@@ -56,6 +61,99 @@ Translating only one leaves the other stale until a pending action happens to
 overwrite it — which is exactly the bug the preview caught. If you change a
 label, grep for it: it may appear twice.
 
+**An exception thrown mid-render silently truncates the card.** `_render()`
+patches top to bottom and nothing catches, so a throw halfway through leaves
+everything below it showing the *previous* poll — indefinitely, because it
+throws again on the next tick. This shipped once: a `const fill` inside
+`_renderProbe` shadowed the module-level `fill()` helper, so plugging in a
+probe froze the unavailable banner and all three action buttons at whatever
+they last showed. `node --check` and the pure-function tests were all green.
+`test/render.test.mjs` exists for this.
+
+## Tests
+
+Three suites, plain `node`, no dependencies:
+
+- `i18n.test.mjs` — the translation table, as data.
+- `discovery.test.mjs` — grill resolution, with the constructor bypassed.
+- `render.test.mjs` — drives the real `_render()` across the states the grill
+  passes through.
+
+The render tests stand up a **stub shadow root** rather than a DOM: the card
+touches nothing but `this.shadowRoot` — no `document`, no `createElement` — so
+memoised `querySelector` stubs are enough to run it, with no jsdom. Queries are
+memoised on purpose, so element state survives between renders exactly as it
+does behind the build-once skeleton.
+
+The stub also records listeners (`el._fire(type, event)`) and queues timers
+(`flushTimers()`), which is what makes the heat control testable: its keyboard
+path deliberately does *not* command the grill on each keypress, and that is
+only provable by dispatching keys and then flushing.
+
+Most of those tests only assert that `_render()` completes. That is deliberate:
+the failure mode is an exception, not a wrong pixel, and `test/preview.html` is
+still where you check how it looks. When the stub is missing a DOM *method* the
+card uses, the test says so by name — add it rather than working around it.
+
+**Elements are the opposite: the stub invents one for any selector it is
+given.** That is what makes the memoisation work, but it also means a typo'd
+id in the skeleton is invisible — every `if (el)` guard is true and the card
+patches an element nobody will ever see. The skeleton-id test exists to cover
+exactly that hole; extend it rather than trusting the other tests to notice.
+
+`querySelectorAll("button.seg")` does *not* invent: it parses the buttons back
+out of the markup the card just wrote. An earlier version handed back three
+synthetic buttons, which made the radiogroup test pass against markup that had
+no radiogroup in it. If you add another multi-element query, parse it too.
+
+Three tests are not about rendering at all. One reads the source and fails on
+any colour that does not go through a `var()` outside the `:host` token block
+— stated that way round on purpose, because `crimson` and `rgba()` are colours
+too and a hex-hunting regex misses them. One checks that every `#id` and
+`.class` the render path reaches for actually exists in the skeleton, which
+nothing else here can see (below). The third pins the progress label away from
+`mix-blend-mode`. They all read the source through `CODE()`, which blanks
+comment lines, so the notes explaining these very rules do not trip them —
+keep new source-reading tests on it rather than on raw `source`.
+
+## Theming
+
+Every colour resolves through a `--wf-*` token declared on `:host`; nothing
+else in the file holds a literal. Where Home Assistant has a semantic
+equivalent the token defers to it (`--success-color`, `--error-color`,
+`--warning-color`), because a theme that has tuned those for its own dark mode
+should win. Where it has none — fire-red for cooking — the card's own palette
+is the fallback.
+
+Each token also reads a `--woodfire-*-color` override first, which is the
+documented hook and is what the README table lists. Nothing inside the card
+ever sets those.
+
+Things worth not undoing:
+
+- **The action buttons have their own three tokens** (`--wf-action-*`), not
+  the status colours they resemble. They were shared once, which meant
+  recolouring "done" silently recoloured the Start button. They are also
+  darker than the status palette: white text on `#e74c3c` / `#4caf50` /
+  `#3498db` measures 3.1–3.8:1, under the 4.5:1 these need at 15 px / 600.
+- `--wf-on-status`, not `--text-primary-color`, for that text.
+  `--text-primary-color` means "text on `--primary-color`", and Home
+  Assistant's dark theme sets it near-black — not what belongs on a saturated
+  red Stop button. (`.seg.active` *does* use it, correctly: that background
+  really is `--primary-color`.)
+- The progress label uses a halo of `--card-background-color`, not
+  `mix-blend-mode: difference`. Difference *inverts* against the bar's empty
+  track rather than contrasting with it, which left the countdown almost
+  invisible on a light theme.
+- **The temperature tiles take their colour from the stylesheet**
+  (`#grill-temp .temp-icon`), not from an inline `style` on the icon —
+  precisely so that `_setTempCell` clearing `style.color` reveals it again
+  when a reading returns. Move those colours back inline and the clear wipes
+  them permanently: the first time a reading blinks out, that tile is grey for
+  the life of the card. Both halves are needed, and both are tested.
+
+The preview renders both halves of Home Assistant's default theme. Check both.
+
 ## Translations
 
 `TRANSLATIONS` near the top is keyed by language code. `pickLanguage(hass)`
@@ -74,6 +172,12 @@ Keys are the firmware's own state and mode names, and both the spaced and
 underscored spellings appear in the wild (`"lid open"` and `lid_open`,
 `"air crisp"` and `air_crisp`) — list both. Product terms (*Smoker*, *Air
 Crisp*) are usually left untranslated, as the appliance itself does.
+
+The `level` section is translated in **two** places from one table: the
+segmented heat control, and the header's setpoint — which comes from the
+integration's sensor in the firmware's own spelling (`Lo`/`Med`/`Hi`). Both go
+through `L.level`, because a header reading "Med" above a control reading
+"Mittel" is worse than either alone.
 
 `test/i18n.test.mjs` catches missing keys, keys with no English counterpart,
 dropped placeholders and empty values. Run it after touching the table.
@@ -107,6 +211,30 @@ Two bits of state exist to hide cloud latency, and both are worth preserving:
   back the new ranges and units, the temperature and duration controls are
   briefly mismatched, so their values are muted for ~1.5 s rather than showing
   stale numbers.
+
+## The heat control writes to a lit grill
+
+Selecting a level calls `number.set_value`, and mid-cook the firmware has no
+"change the temperature" command — the integration re-issues the **entire**
+cook payload and then burst-polls. So the segmented control separates the two
+paths deliberately:
+
+- **Click** commits immediately. One deliberate act, one command.
+- **Arrow keys** move the highlight immediately and commit on a 400 ms
+  trailing debounce, so holding a key at auto-repeat is one command, not one
+  per repeat.
+
+`commit()` cancels the pending timer before sending, or a click landing within
+that window loses to the keypress the user has already moved past — the grill
+ends up on the arrowed level with the card agreeing, because Home Assistant
+confirms whatever was actually sent. The timer is also cancelled on disconnect
+and on a variant rebuild (a heat level means nothing once the mode is °C).
+
+## Notifications are not card work
+
+A card runs in a browser only while the dashboard is open, so it cannot
+deliver a push. "Your food is ready" lives in the integration repo, as two
+automation blueprints. Do not try to solve it here.
 
 ## Releasing
 

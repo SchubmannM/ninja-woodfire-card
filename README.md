@@ -27,6 +27,10 @@ live state, temperatures, probes, and one-tap controls on a single tile.
 - Start / Stop / Skip-Preheat actions
 - Follows your Home Assistant language (English and German; anything else
   falls back to English)
+- Follows your Home Assistant theme, light or dark, and can be
+  [recoloured](#theming) without forking the card
+- Keyboard-navigable, with the countdown, the probes and the cook advisories
+  exposed to screen readers
 
 ## Requirements
 
@@ -77,6 +81,65 @@ dsn: ac000w000000000   # only for multi-grill setups
 With several grills and no `dsn`, the card says so rather than picking one:
 it has action buttons, and guessing would control the wrong appliance.
 
+## Notifications
+
+A card cannot deliver a push notification — it only runs while the dashboard
+is open in a browser. "Your food is ready" comes from an automation, and the
+integration ships
+[two blueprints](https://github.com/SchubmannM/ninja-woodfire-integration#notifications)
+for exactly that.
+
+## Theming
+
+The card follows your Home Assistant theme, and takes its status colours from
+Home Assistant's own palette where the meaning matches — `--success-color` for
+done, `--error-color` for a fault, `--warning-color` for preheating. What is
+left is the grill's own: fire-red for cooking, because this is a grill, not
+because red means danger.
+
+Any of it can be overridden from a theme or from `card_mod`, without touching
+the card:
+
+```yaml
+# themes.yaml
+my-theme:
+  woodfire-cooking-color: "#ff5722"
+  woodfire-done-color: "#8bc34a"
+```
+
+**Status** — the state icon, the header rule, the bars and the tiles:
+
+| Variable | | Default |
+|---|---|---|
+| `--woodfire-cooking-color` | cooking; the header rule and the progress bar | `#e74c3c` |
+| `--woodfire-preheat-color` | preheating; an open lid; a probe nearly there | `--warning-color` |
+| `--woodfire-done-color` | finished; a probe at target | `--success-color` |
+| `--woodfire-rest-color` | resting | `--info-color` |
+| `--woodfire-error-color` | a firmware fault | `--error-color` |
+| `--woodfire-warn-color` | the advisory banner and the air tile | follows preheat |
+| `--woodfire-smoke-color` | the smoke tile | `#7f8c8d` |
+| `--woodfire-idle-color` | idle, off, no reading | `--disabled-color` |
+
+**Actions** — the three buttons. Separate from the status colours they
+resemble, so recolouring "done" does not recolour Start, and darker than
+them, because this is the only place the card puts text on a saturated fill:
+
+| Variable | | Default |
+|---|---|---|
+| `--woodfire-start-color` | Start | `#2e7d32` |
+| `--woodfire-stop-color` | Stop | `#c0392b` |
+| `--woodfire-skip-color` | Skip preheat | `#2471a3` |
+| `--woodfire-on-status-color` | the text on all three | `#fff` |
+
+**Banners:**
+
+| Variable | | |
+|---|---|---|
+| `--woodfire-alert-color` | icon | the "grill unreachable" banner |
+| `--woodfire-alert-background` | wash | |
+| `--woodfire-alert-border` | rule | |
+| `--woodfire-advisory-background` | wash | the "time to flip" banner (its rule follows `--woodfire-warn-color`) |
+
 ## Languages
 
 The card uses whatever language is set on your Home Assistant profile, falling
@@ -105,8 +168,16 @@ Two checks worth running after editing:
 ```bash
 node test/i18n.test.mjs      # catches missing keys, typos and dropped {placeholders}
 node test/discovery.test.mjs # grill auto-discovery
-open test/preview.html       # renders every language side by side, no HA needed
+node test/render.test.mjs    # the card survives every state, and says the right things
+
+# serve it rather than opening the file directly — browsers differ on what a
+# file:// page may load from a sibling file, and Safari will not
+python3 -m http.server 8791  # then open http://localhost:8791/test/preview.html
 ```
+
+The preview renders the card in every language against both halves of Home
+Assistant's default theme, with no Home Assistant and no grill. It has caught
+bugs that a diff review missed.
 
 ## Releasing
 
