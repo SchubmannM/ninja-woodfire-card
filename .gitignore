@@ -4,3 +4,4 @@ node_modules/
 
 # Deploy target + long-lived HA token, never commit.
 .env.deploy
+__pycache__/

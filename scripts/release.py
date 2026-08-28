@@ -88,11 +88,40 @@ def card_version() -> str:
     return match.group(1)
 
 
+RELEASE_BRANCH = "main"
+
+
 def preflight(dry_run: bool) -> None:
     """Refuse to ship a card that does not parse or whose translations are broken."""
     print("==> preflight")
-    if run("git", "status", "--porcelain") and not dry_run:
-        sys.exit("working tree is not clean — commit first")
+
+    # Releasing from the wrong branch is the likeliest mistake here, because
+    # the PR branch deliberately omits this script — so its files show up as
+    # untracked and the tree looks "dirty" for a reason that has nothing to do
+    # with uncommitted work. Say which branch, rather than leaving someone to
+    # work that out from a list of files.
+    branch = run("git", "rev-parse", "--abbrev-ref", "HEAD")
+    if branch != RELEASE_BRANCH:
+        message = (f"on branch {branch!r}, not {RELEASE_BRANCH!r} — "
+                   f"releases come from {RELEASE_BRANCH}.\n"
+                   f"    git checkout {RELEASE_BRANCH}")
+        if dry_run:
+            print(f"    [dry-run] {message}")
+        else:
+            sys.exit(message)
+    else:
+        print(f"    on {branch}")
+
+    dirty = run("git", "status", "--porcelain")
+    if dirty:
+        listing = "\n".join(f"      {line}" for line in dirty.splitlines())
+        if dry_run:
+            print(f"    [dry-run] working tree is dirty:\n{listing}")
+        else:
+            sys.exit("working tree is not clean — commit or stash first:\n"
+                     + listing)
+    else:
+        print("    working tree clean")
     for label, args in (
         ("syntax", ("node", "--check", str(CARD))),
         ("i18n tests", ("node", str(ROOT / "test" / "i18n.test.mjs"))),
