@@ -19,6 +19,9 @@ live state, temperatures, probes, and one-tap controls on a single tile.
 ## Features
 
 - Live grill / air / smoke temperature with stale-reading filter
+- The grill's own prompts on the tile — *Time to flip*, *Add food*,
+  *Remove food* — as the appliance raises them (needs integration 0.8.0+;
+  older versions fall back to the cook phase)
 - Live cook countdown that ticks every second
 - Per-probe display with progress bar towards target temperature
 - Mode-aware temperature input (heat-level segments for grill mode,

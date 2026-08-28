@@ -113,6 +113,9 @@
     "sensor.probe1_temp":      { state: "unavailable" },
     "sensor.probe1_setpoint":  { state: "unavailable" },
     "sensor.probe1_progress":  { state: "unavailable" },
+    // The grill asking for a flip — raised at the tick cook progress crosses
+    // 50%, and only ever for about ten seconds, so it is worth seeing.
+    "sensor.prompt":           { state: "flipfood" },
     "binary_sensor.lid_open":         { state: "off" },
     "binary_sensor.probe0_plugged_in":{ state: "on" },
     "binary_sensor.probe1_plugged_in":{ state: "off" },

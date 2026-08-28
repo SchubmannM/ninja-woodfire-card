@@ -9,7 +9,7 @@
  *   dsn: <your grill's DSN>
  */
 
-const VERSION = "0.18.0";
+const VERSION = "0.19.0";
 const INTEGRATION_PLATFORM = "ninja_woodfire";
 console.info(
   `%c WOODFIRE-GRILL-CARD %c ${VERSION} `,
@@ -77,7 +77,14 @@ const TRANSLATIONS = {
     },
     // Sub-phases that drive the yellow advisory banner rather than the
     // main state label.
+    // Keyed by the grill's prompt (`sensor.prompt`: addfood / flipfood /
+    // getfood) *and* by the cook sub-phase, because the two channels carry
+    // these differently and only the prompt has ever been observed on the
+    // AWS backend.
     advisory: {
+      addfood: "Add food",
+      flipfood: "Time to flip",
+      getfood: "Remove food",
       flip: "Time to flip",
       flip_food: "Time to flip",
       insert_food: "Add food",
@@ -162,6 +169,9 @@ const TRANSLATIONS = {
       off: "Aus",
     },
     advisory: {
+      addfood: "Essen einlegen",
+      flipfood: "Bitte wenden",
+      getfood: "Essen entnehmen",
       flip: "Bitte wenden",
       flip_food: "Bitte wenden",
       insert_food: "Essen einlegen",
@@ -785,8 +795,14 @@ class WoodfireGrillCard extends HTMLElement {
     }
     this._setHTML("header-sub", sub);
 
-    // ----- Advisory banner (flip / get food / insert food / halftime) -----
-    let advisoryText = this._L.advisory[cookState];
+    // ----- Advisory banner (flip / get food / add food / halftime) -----
+    // The grill's own prompt wins. `sensor.cook_state` was the only source
+    // here, and on the AWS backend it never carries these: across a captured
+    // cook it went preheat -> heat -> none while the grill twice asked for a
+    // flip, so the banner said nothing louder than the computed "Halfway".
+    // cook_state stays as a fallback for grills still reporting via Ayla.
+    const prompt = this._state("sensor", "prompt");
+    let advisoryText = this._L.advisory[prompt] || this._L.advisory[cookState];
     if (!advisoryText && isActive && totalSeconds > 0 && remaining != null
         && remaining > 0 && remaining <= totalSeconds / 2 && remaining > totalSeconds / 2 - 60) {
       advisoryText = this._L.advisory.halftime;

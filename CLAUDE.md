@@ -154,6 +154,22 @@ Things worth not undoing:
 
 The preview renders both halves of Home Assistant's default theme. Check both.
 
+## The advisory banner reads two channels
+
+"Time to flip" / "Add food" / "Remove food" come from `sensor.prompt` first
+and `sensor.cook_state` second, and both are needed.
+
+`cook_state` was the only source, and on the AWS backend it never carries
+them: across a whole captured cook it went `preheat → heat → none` while the
+grill twice asked for a flip, so the banner never said anything louder than
+the card's own computed "Halfway". The integration's `sensor.prompt` decodes
+the firmware's `message` field (`4:flipfood` → `flipfood`), which is where
+these actually live. `cook_state` stays as the fallback for grills still
+reporting through Ayla.
+
+Both spellings are in `L.advisory`, so a key added for one channel should get
+its counterpart in the other.
+
 ## Translations
 
 `TRANSLATIONS` near the top is keyed by language code. `pickLanguage(hass)`

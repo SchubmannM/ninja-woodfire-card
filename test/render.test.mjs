@@ -249,6 +249,7 @@ const COOKING = {
   "sensor.probe1_temp": { state: "unavailable" },
   "sensor.probe1_setpoint": { state: "unavailable" },
   "sensor.probe1_progress": { state: "unavailable" },
+  "sensor.prompt": { state: "unknown" },
   "binary_sensor.lid_open": { state: "off" },
   "binary_sensor.probe0_plugged_in": { state: "on" },
   "binary_sensor.probe1_plugged_in": { state: "off" },
@@ -355,8 +356,14 @@ const SCENARIOS = {
     "sensor.probe1_setpoint": { state: "70", unit: "°C" },
     "sensor.probe1_progress": { state: "54", unit: "%" },
   },
-  "advisory: time to flip": {
+  "advisory: time to flip (cook_state, Ayla)": {
     "sensor.cook_state": { state: "flip" },
+  },
+  "advisory: time to flip (the grill's own prompt)": {
+    "sensor.prompt": { state: "flipfood" },
+  },
+  "advisory: add the food": {
+    "sensor.prompt": { state: "addfood" },
   },
   "lid open mid-cook": {
     "binary_sensor.lid_open": { state: "on" },
@@ -509,6 +516,47 @@ test("a temperature tile greys out and comes back", () => {
   card._render();
   assert.equal($(card, "#grill-temp").querySelector("ha-icon").style.color, "",
                "the tile's own colour has to become visible again");
+});
+
+test("the grill's own prompt drives the advisory banner", () => {
+  // `sensor.cook_state` was the only source, and on the AWS backend it never
+  // carries these — a captured cook went preheat -> heat -> none while the
+  // grill twice asked for a flip, so the banner never said so.
+  for (const [prompt, expected] of [["flipfood", "Time to flip"],
+                                    ["addfood", "Add food"],
+                                    ["getfood", "Remove food"]]) {
+    const card = render(makeHass({ "sensor.prompt": { state: prompt } }));
+    assert.equal($(card, "#advisory").style.display, "flex");
+    assert.equal($(card, "#advisory").textContent, expected);
+  }
+});
+
+test("the prompt outranks the cook phase, and the phase still works alone", () => {
+  // Both channels are read. A grill still on Ayla reports the flip in
+  // cook_state; one on AWS reports it in the prompt. Neither should win by
+  // accident, so the prompt is checked first and named as the authority.
+  const both = render(makeHass({
+    "sensor.prompt": { state: "getfood" },
+    "sensor.cook_state": { state: "flip" },
+  }));
+  assert.equal($(both, "#advisory").textContent, "Remove food");
+
+  const ayla = render(makeHass({
+    "sensor.prompt": { state: "unavailable" },
+    "sensor.cook_state": { state: "flip" },
+  }));
+  assert.equal($(ayla, "#advisory").textContent, "Time to flip");
+});
+
+test("no prompt and no advisory phase leaves the banner hidden", () => {
+  // The halftime fallback only applies inside its one-minute window; this
+  // cook is at 38%, so nothing should be showing.
+  assert.equal($(render(makeHass()), "#advisory").style.display, "none");
+});
+
+test("the advisory follows the language", () => {
+  const de = render(makeHass({ "sensor.prompt": { state: "flipfood" } }, { language: "de" }));
+  assert.equal($(de, "#advisory").textContent, "Bitte wenden");
 });
 
 test("the progress bar reports its position to assistive tech", () => {
