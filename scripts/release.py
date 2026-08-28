@@ -144,6 +144,32 @@ def hacs_repo(ha: HaWebSocket) -> dict | None:
     return None
 
 
+def find_update_entity(url: str, token: str) -> str | None:
+    """The HACS update entity for this repository.
+
+    Matched on `release_url`, which HACS sets to the repository URL. Matching
+    on the name instead is ambiguous: the integration's entity is
+    `update.ninja_woodfire_update` and this card's is
+    `update.ninja_woodfire_grill_card_update`, so any substring rule loose
+    enough to find one will also find the other.
+    """
+    request = urllib.request.Request(
+        f"{url}/api/states",
+        headers={"Authorization": f"Bearer {token}",
+                 "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=30) as resp:
+        states = json.loads(resp.read().decode())
+    wanted = REPO.lower()
+    for state in states:
+        entity_id = str(state.get("entity_id", ""))
+        if not entity_id.startswith("update."):
+            continue
+        release_url = str((state.get("attributes") or {}).get("release_url") or "")
+        if wanted in release_url.lower():
+            return entity_id
+    return None
+
+
 def rest_service(url: str, token: str, domain: str, service: str, **data) -> None:
     body = json.dumps(data).encode()
     request = urllib.request.Request(
@@ -215,13 +241,17 @@ def main() -> int:
             return 1
 
         print("\n==> installing")
-        try:
-            rest_service(url, token, "update", "install",
-                         entity_id=f"update.{RESOURCE_HINT.replace('-', '_')}")
-            print("    requested via the update entity")
-        except urllib.error.HTTPError as err:
-            print(f"    update entity not usable ({err.code}); "
-                  "install from the HACS UI instead")
+        entity = find_update_entity(url, token)
+        if entity is None:
+            print("    no HACS update entity found for this repository;")
+            print("    install from the HACS UI instead")
+        else:
+            print(f"    {entity}")
+            try:
+                rest_service(url, token, "update", "install", entity_id=entity)
+                print("    requested")
+            except urllib.error.HTTPError as err:
+                print(f"    install failed ({err.code}); use the HACS UI")
 
         for _ in range(10):
             time.sleep(2)
