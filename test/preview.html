@@ -118,11 +118,15 @@
         attributes: { friendly_name: obj, unit_of_measurement: v.unit, ...(v.attrs || {}) },
         last_changed: new Date().toISOString(),
       };
-      entities[eid] = { entity_id: eid, unique_id: `${DSN}_${obj}`, platform: "ninja_woodfire" };
+      entities[eid] = { entity_id: eid, unique_id: `${DSN}_${obj}`,
+                        platform: "ninja_woodfire", device_id: "dev-woodninja",
+                        translation_key: obj };
     }
     return {
       language, locale: { language },
       states, entities,
+      devices: { "dev-woodninja": { id: "dev-woodninja", name: "WoodNinja",
+                                    serial_number: DSN.toUpperCase() } },
       config: { components: ["ninja_woodfire"] },
       callService: (d, s, data) => console.log("callService", d, s, data),
     };
@@ -132,9 +136,12 @@
   for (const lang of ["en", "de"]) {
     const col = document.createElement("div");
     col.className = "col";
-    col.innerHTML = `<h2>${lang}</h2>`;
+    col.innerHTML = `<h2>${lang}${lang === "de" ? " — no dsn configured" : ""}</h2>`;
     const card = document.createElement("woodfire-grill-card");
-    card.setConfig({ type: "custom:woodfire-grill-card", dsn: DSN });
+    // The German column deliberately omits `dsn`, to prove auto-discovery.
+    card.setConfig(lang === "de"
+      ? { type: "custom:woodfire-grill-card" }
+      : { type: "custom:woodfire-grill-card", dsn: DSN });
     card.hass = makeHass(lang);
     col.appendChild(card);
     row.appendChild(col);

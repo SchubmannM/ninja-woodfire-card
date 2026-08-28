@@ -58,12 +58,24 @@ live state, temperatures, probes, and one-tap controls on a single tile.
 
 ```yaml
 type: custom:woodfire-grill-card
-dsn: ac000w000000000   # your grill's DSN
 ```
+
+That is the whole configuration. The card finds the grill through the
+integration — it looks for entities registered by the `ninja_woodfire`
+platform and reads the DSN off the device — so it does not need to be told
+which grill it is.
 
 | Option | Required | Description |
 |--------|----------|-------------|
-| `dsn`  | yes      | The grill's DSN (case-insensitive). Find it under *Settings → Devices → Ninja Woodfire*. |
+| `dsn`  | no       | Only needed if more than one grill is set up, to say which. Case-insensitive. Find it under *Settings → Devices → Ninja Woodfire* (*Device serial (DSN)*). |
+
+```yaml
+type: custom:woodfire-grill-card
+dsn: ac000w000000000   # only for multi-grill setups
+```
+
+With several grills and no `dsn`, the card says so rather than picking one:
+it has action buttons, and guessing would control the wrong appliance.
 
 ## Languages
 
@@ -91,8 +103,9 @@ untranslated, as the appliance itself does.
 Two checks worth running after editing:
 
 ```bash
-node test/i18n.test.mjs     # catches missing keys, typos and dropped {placeholders}
-open test/preview.html      # renders every language side by side, no HA needed
+node test/i18n.test.mjs      # catches missing keys, typos and dropped {placeholders}
+node test/discovery.test.mjs # grill auto-discovery
+open test/preview.html       # renders every language side by side, no HA needed
 ```
 
 ## Releasing

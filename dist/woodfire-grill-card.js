@@ -9,7 +9,7 @@
  *   dsn: <your grill's DSN>
  */
 
-const VERSION = "0.16.0";
+const VERSION = "0.17.0";
 const INTEGRATION_PLATFORM = "ninja_woodfire";
 console.info(
   `%c WOODFIRE-GRILL-CARD %c ${VERSION} `,
@@ -108,6 +108,7 @@ const TRANSLATIONS = {
       notLoaded: "Ninja Woodfire integration not loaded \u2014 check Settings \u2192 Devices & Services.",
       unreachable: "Grill unreachable \u2014 cloud connection lost.",
       unreachableShort: "Grill unreachable",
+      ambiguous: "More than one grill is set up \u2014 add `dsn:` to the card configuration to pick one: {dsns}",
     },
     pending: { start: "Starting\u2026", power: "Waking\u2026", stop: "Stopping\u2026", skip: "Skipping\u2026" },
     button: { power: "Power on", start: "Start", stop: "Stop", skip: "Skip preheat" },
@@ -185,6 +186,7 @@ const TRANSLATIONS = {
       notLoaded: "Ninja-Woodfire-Integration nicht geladen \u2014 Settings \u2192 Devices & Services pr\u00fcfen.",
       unreachable: "Grill nicht erreichbar \u2014 Cloud-Verbindung verloren.",
       unreachableShort: "Grill nicht erreichbar",
+      ambiguous: "Mehrere Grills eingerichtet \u2014 `dsn:` in der Kartenkonfiguration angeben: {dsns}",
     },
     pending: { start: "Startet\u2026", power: "Aufwecken\u2026", stop: "Stoppt\u2026", skip: "Springt\u2026" },
     button: { power: "Einschalten", start: "Start", stop: "Stopp", skip: "Vorheizen \u00fcberspringen" },
@@ -312,14 +314,79 @@ class WoodfireGrillCard extends HTMLElement {
   }
 
   setConfig(config) {
-    if (!config || !config.dsn) {
-      throw new Error("dsn is required (your grill's lowercase DSN)");
-    }
-    // DSN is kept as-typed; entity-resolution is case-insensitive.
-    this._config = { ...config, dsn: String(config.dsn) };
+    // `dsn` is optional. The integration registers its entities under a
+    // platform and a device, so a single grill can be found without being
+    // told which one — see _resolveDsn(). It is only needed to disambiguate
+    // when an account has more than one grill set up.
+    //
+    // Note this runs before `hass` is assigned, so discovery cannot happen
+    // here; it is deferred to render time.
+    this._config = { ...(config || {}) };
+    if (this._config.dsn != null) this._config.dsn = String(this._config.dsn);
+    this._resolvedDsn = null;
+    this._dsnAmbiguity = null;
     this._built = false;
     this._entityCache = new Map();
     this._render();
+  }
+
+  /** Every grill the integration has registered, as { deviceId, dsn }. */
+  _discoverGrills() {
+    const hass = this._hass;
+    if (!hass || !hass.entities) return [];
+    const grills = new Map();
+    for (const ent of Object.values(hass.entities)) {
+      if (!ent || ent.platform !== INTEGRATION_PLATFORM) continue;
+      const deviceId = ent.device_id || "";
+      let rec = grills.get(deviceId);
+      if (!rec) {
+        rec = { deviceId, dsn: null };
+        grills.set(deviceId, rec);
+      }
+      if (rec.dsn) continue;
+      // The integration sets the device's serial_number to the DSN.
+      const dev = deviceId && hass.devices ? hass.devices[deviceId] : null;
+      if (dev && dev.serial_number) {
+        rec.dsn = String(dev.serial_number);
+        continue;
+      }
+      // Otherwise peel the translation_key off the unique_id, which the
+      // integration builds as `<dsn>_<key>`.
+      if (ent.unique_id && ent.translation_key &&
+          String(ent.unique_id).endsWith(`_${ent.translation_key}`)) {
+        rec.dsn = String(ent.unique_id)
+          .slice(0, -(ent.translation_key.length + 1));
+      }
+    }
+    return Array.from(grills.values());
+  }
+
+  /**
+   * The DSN to resolve entities against.
+   *
+   * A configured `dsn` always wins. Otherwise: one grill is used silently,
+   * several is reported rather than guessed — picking one at random would
+   * quietly control the wrong appliance.
+   */
+  _resolveDsn() {
+    if (this._config && this._config.dsn) return this._config.dsn;
+    if (this._resolvedDsn) return this._resolvedDsn;
+
+    const grills = this._discoverGrills();
+    if (grills.length === 1) {
+      this._dsnAmbiguity = null;
+      // Fall back to "" rather than null: entity lookup treats it as "no
+      // preference", which is correct when there is only one grill.
+      this._resolvedDsn = grills[0].dsn || "";
+      return this._resolvedDsn;
+    }
+    if (grills.length > 1) {
+      this._dsnAmbiguity = grills
+        .map(g => g.dsn)
+        .filter(Boolean)
+        .sort();
+    }
+    return "";
   }
 
   set hass(hass) {
@@ -355,9 +422,11 @@ class WoodfireGrillCard extends HTMLElement {
 
   _findEntity(domain, key) {
     if (!this._hass) return null;
-    const dsn = this._config.dsn;
+    const dsn = this._resolveDsn() || "";
     const dsnLow = dsn.toLowerCase();
-    const wantUid = `${dsnLow}_${key}`;
+    // With no DSN (single-grill auto-discovery) the unique_id match cannot
+    // apply, and the platform-based strategies below take over.
+    const wantUid = dsn ? `${dsnLow}_${key}` : null;
 
     if (!this._entityCache) this._entityCache = new Map();
     const cacheKey = `${domain}.${key}`;
@@ -371,7 +440,7 @@ class WoodfireGrillCard extends HTMLElement {
       for (const [eid, ent] of Object.entries(this._hass.entities)) {
         if (!eid.startsWith(domain + ".")) continue;
         const uid = ent && ent.unique_id;
-        if (uid && uid.toLowerCase() === wantUid) {
+        if (wantUid && uid && uid.toLowerCase() === wantUid) {
           this._entityCache.set(cacheKey, eid);
           return eid;
         }
@@ -392,7 +461,9 @@ class WoodfireGrillCard extends HTMLElement {
       // If multiple grills are set up: prefer the one whose entity_id
       // contains the dsn slug; otherwise fall back to the first match
       // (works for the single-grill case which is the overwhelming norm).
-      const dsnMatch = candidates.find(eid => eid.includes(dsnLow));
+      const dsnMatch = dsnLow
+        ? candidates.find(eid => eid.includes(dsnLow))
+        : null;
       const pick = dsnMatch || candidates[0];
       if (pick) {
         this._entityCache.set(cacheKey, pick);
@@ -407,7 +478,7 @@ class WoodfireGrillCard extends HTMLElement {
     for (const eid of Object.keys(this._hass.states)) {
       if (!eid.startsWith(domain + ".")) continue;
       if (!eid.endsWith(`_${key}`)) continue;
-      if (eid.includes(dsnLow)) { dsnHit = eid; break; }
+      if (dsnLow && eid.includes(dsnLow)) { dsnHit = eid; break; }
       if (!firstHit) firstHit = eid;
     }
     const pick = dsnHit || firstHit;
@@ -753,7 +824,14 @@ class WoodfireGrillCard extends HTMLElement {
     const banner = this.shadowRoot.querySelector("#unavail-banner");
     const bannerText = this.shadowRoot.querySelector("#unavail-text");
     if (banner) {
-      if (!integrationLoaded) {
+      if (this._dsnAmbiguity && this._dsnAmbiguity.length > 1) {
+        // Several grills and no `dsn` to choose between them. Say so instead
+        // of rendering one at random — the card has action buttons, and
+        // guessing would control the wrong appliance.
+        banner.style.display = "flex";
+        if (bannerText) bannerText.textContent =
+          fill(this._L.banner.ambiguous, { dsns: this._dsnAmbiguity.join(", ") });
+      } else if (!integrationLoaded) {
         banner.style.display = "flex";
         if (bannerText) bannerText.textContent =
           this._L.banner.notLoaded;
