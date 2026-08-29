@@ -170,6 +170,26 @@ reporting through Ayla.
 Both spellings are in `L.advisory`, so a key added for one channel should get
 its counterpart in the other.
 
+## The probe row can name a doneness preset
+
+`_probePreset` reads `target_mode` / `protein` / `cut` / `doneness` off the
+`probeN_setpoint` sensor's attributes (integration 0.9.0+) and renders e.g.
+"Probe 1 · Beef Med Rare".
+
+**Only when the values read as words.** The firmware may send them as enum
+indices instead — nobody has captured a preset cook — and the integration
+passes them through raw rather than guessing a mapping. "Probe 1 · 2 3" would
+be worse than the temperature alone, so anything numeric is dropped. Keep that
+filter if you touch this; a test covers both shapes.
+
+`target_mode` decides, not whether the fields are populated: the firmware need
+not clear `protein` when a target is set by hand.
+
+**Not translated, on purpose.** The German column renders "Beef Med Rare" as
+it stands. Translating would need exactly the label table the integration
+refuses to invent, and product terms are left as the appliance says them
+anyway — the same reason *Smoker* and *Air Crisp* are untranslated.
+
 ## Translations
 
 `TRANSLATIONS` near the top is keyed by language code. `pickLanguage(hass)`

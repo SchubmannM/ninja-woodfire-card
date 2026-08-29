@@ -9,7 +9,7 @@
  *   dsn: <your grill's DSN>
  */
 
-const VERSION = "0.19.0";
+const VERSION = "0.20.0";
 const INTEGRATION_PLATFORM = "ninja_woodfire";
 console.info(
   `%c WOODFIRE-GRILL-CARD %c ${VERSION} `,
@@ -1040,8 +1040,16 @@ class WoodfireGrillCard extends HTMLElement {
     const color = pct >= 100 ? "var(--wf-done)"
                 : pct >= 80  ? "var(--wf-preheat)"
                              : "var(--wf-cooking)";
+    // "Probe 1 · Beef Med Rare" when the grill is cooking to a doneness
+    // preset rather than a plain temperature. Only rendered for values that
+    // are already words: the firmware may send these as enum indices instead,
+    // and nothing here knows that mapping — "Probe 1 · 2 3" would be worse
+    // than the number alone. See _probePreset.
+    const preset = this._probePreset(k);
     block.querySelector(".probe-name").innerHTML =
-      `${fill(this._L.probe.name, { n: uiIdx })}${active ? ' <span class="dot"></span>' : ""}`;
+      `${fill(this._L.probe.name, { n: uiIdx })}` +
+      `${preset ? ` <span class="preset">${escapeHtml(preset)}</span>` : ""}` +
+      `${active ? ' <span class="dot"></span>' : ""}`;
     block.querySelector(".probe-stats").innerHTML =
       `${temp != null ? Math.round(temp * 10) / 10 + "°C" : "—"}${target ? ` → <strong>${target}°C</strong>` : ""} (${Math.round(pct)}%)`;
     const track = block.querySelector(".probe-bar");
@@ -1061,6 +1069,26 @@ class WoodfireGrillCard extends HTMLElement {
     fillEl.style.background = color;
     const icon = block.querySelector("ha-icon");
     if (icon) icon.style.color = color;
+  }
+
+  /**
+   * How this probe's target was chosen, if it reads as words.
+   *
+   * The integration puts the firmware's own `protein` / `cut` / `doneness`
+   * on the setpoint sensor as attributes, verbatim — they arrive either as
+   * names or as enum indices, and which one this grill sends has never been
+   * captured. Rendering an index would show "Beef 3" or worse, so anything
+   * numeric is left out and the temperature speaks for itself.
+   */
+  _probePreset(k) {
+    const key = `probe${k}_setpoint`;
+    if (this._attr("sensor", key, "target_mode") !== "preset") return "";
+    const words = ["protein", "cut", "doneness"]
+      .map(field => this._attr("sensor", key, field))
+      .filter(v => typeof v === "string" && v.trim() && isNaN(Number(v)))
+      // "MedRare" is how the firmware writes it; the app writes "Med Rare".
+      .map(v => v.replace(/([a-z])([A-Z])/g, "$1 $2").trim());
+    return words.join(" ");
   }
 
   _setBtnDisabled(id, disabled) {
@@ -1825,6 +1853,10 @@ class WoodfireGrillCard extends HTMLElement {
       }
       @keyframes pulse { 50% { opacity: 0.4; } }
       .probe-stats { font-size: 0.85em; color: var(--secondary-text-color); }
+      .preset {
+        font-weight: 400; font-size: 0.85em;
+        color: var(--secondary-text-color);
+      }
       .probe-bar {
         height: 6px; background: var(--divider-color);
         border-radius: 3px; overflow: hidden;

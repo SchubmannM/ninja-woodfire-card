@@ -23,7 +23,8 @@ live state, temperatures, probes, and one-tap controls on a single tile.
   *Remove food* — as the appliance raises them (needs integration 0.8.0+;
   older versions fall back to the cook phase)
 - Live cook countdown that ticks every second
-- Per-probe display with progress bar towards target temperature
+- Per-probe display with progress bar towards target temperature, naming the
+  doneness preset when the grill is cooking to one (needs integration 0.9.0+)
 - Mode-aware temperature input (heat-level segments for grill mode,
   Celsius slider for everything else)
 - Cook-mode dropdown, duration slider, smoke / skip-preheat toggles

@@ -244,7 +244,8 @@ const COOKING = {
   "sensor.preheat_progress": { state: "unavailable", unit: "%" },
   "sensor.end_time": { state: "2026-01-01T12:05:00+00:00" },
   "sensor.probe0_temp": { state: "41.5", unit: "°C" },
-  "sensor.probe0_setpoint": { state: "63", unit: "°C" },
+  "sensor.probe0_setpoint": { state: "63", unit: "°C",
+                              attrs: { target_mode: "manual" } },
   "sensor.probe0_progress": { state: "44", unit: "%" },
   "sensor.probe1_temp": { state: "unavailable" },
   "sensor.probe1_setpoint": { state: "unavailable" },
@@ -365,6 +366,26 @@ const SCENARIOS = {
   "advisory: add the food": {
     "sensor.prompt": { state: "addfood" },
   },
+  "probe cooking to a doneness preset": {
+    "sensor.probe0_setpoint": { state: "47", unit: "°C", attrs: {
+      target_mode: "preset", preset_index: 3,
+      protein: "Beef", cut: null, doneness: "MedRare" } },
+  },
+  "two probes on different presets": {
+    "binary_sensor.probe1_plugged_in": { state: "on" },
+    "binary_sensor.probe1_active": { state: "on" },
+    "sensor.probe1_temp": { state: "38.0", unit: "°C" },
+    "sensor.probe1_progress": { state: "54", unit: "%" },
+    "sensor.probe0_setpoint": { state: "47", unit: "°C", attrs: {
+      target_mode: "preset", protein: "Beef", doneness: "MedRare" } },
+    "sensor.probe1_setpoint": { state: "74", unit: "°C", attrs: {
+      target_mode: "preset", protein: "Chicken", doneness: "Well" } },
+  },
+  "probe preset sent as enum indices": {
+    "sensor.probe0_setpoint": { state: "47", unit: "°C", attrs: {
+      target_mode: "preset", preset_index: 3,
+      protein: 2, cut: null, doneness: 3 } },
+  },
   "lid open mid-cook": {
     "binary_sensor.lid_open": { state: "on" },
   },
@@ -450,6 +471,58 @@ test("a connected probe shows its temperature and progress", () => {
   assert.match(probe.querySelector(".probe-stats").innerHTML, /41\.5°C/);
   assert.match(probe.querySelector(".probe-stats").innerHTML, /63°C/);
   assert.equal(probe.querySelector(".probe-fill").style.width, "44%");
+});
+
+test("a doneness preset is named on the probe row", () => {
+  const probe = $(render(makeHass(SCENARIOS["probe cooking to a doneness preset"])), "#probe-1");
+  // "MedRare" is the firmware's spelling; the appliance says "Med Rare".
+  assert.match(probe.querySelector(".probe-name").innerHTML, /Beef Med Rare/);
+  assert.match(probe.querySelector(".probe-stats").innerHTML, /47°C/);
+});
+
+test("each probe names its own preset", () => {
+  // Without a second, *different* preset nothing distinguishes the per-probe
+  // lookup from one hard-coded at probe 0.
+  const card = render(makeHass(SCENARIOS["two probes on different presets"]));
+  assert.match($(card, "#probe-1").querySelector(".probe-name").innerHTML, /Beef Med Rare/);
+  assert.match($(card, "#probe-2").querySelector(".probe-name").innerHTML, /Chicken Well/);
+  assert.doesNotMatch($(card, "#probe-2").querySelector(".probe-name").innerHTML, /Beef/);
+});
+
+test("a preset coming off the wire is escaped before it reaches innerHTML", () => {
+  // The first firmware-derived string this row interpolates. Everything else
+  // here is a number or a translated literal.
+  const card = render(makeHass({
+    "sensor.probe0_setpoint": { state: "47", unit: "°C", attrs: {
+      target_mode: "preset", protein: "<img src=x onerror=alert(1)>" } },
+  }));
+  const name = $(card, "#probe-1").querySelector(".probe-name").innerHTML;
+  assert.doesNotMatch(name, /<img/);
+  assert.match(name, /&lt;img/);
+});
+
+test("an enum index is left out rather than shown as a number", () => {
+  // Whether this firmware sends names or indices has never been captured.
+  // "Probe 1 · 2 3" would be worse than no preset at all, so numeric values
+  // are dropped and the temperature carries the meaning.
+  const probe = $(render(makeHass(SCENARIOS["probe preset sent as enum indices"])), "#probe-1");
+  const name = probe.querySelector(".probe-name").innerHTML;
+  assert.doesNotMatch(name, /\b2 3\b/);
+  assert.doesNotMatch(name, /preset/);
+  assert.match(name, /Probe 1/);
+});
+
+test("a manual target shows no preset, even with stale fields beside it", () => {
+  // The firmware need not clear `protein` / `doneness` when the target is set
+  // by hand — it is `target_mode` that says which of them means anything, so
+  // that is what decides, not whether the other fields happen to be filled.
+  const probe = $(render(makeHass({
+    "sensor.probe0_setpoint": { state: "63", unit: "°C", attrs: {
+      target_mode: "manual", protein: "Beef", doneness: "MedRare" } },
+  })), "#probe-1");
+  const name = probe.querySelector(".probe-name").innerHTML;
+  assert.doesNotMatch(name, /Beef/);
+  assert.doesNotMatch(name, /preset/);
 });
 
 test("an unplugged probe is hidden", () => {

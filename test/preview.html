@@ -108,7 +108,10 @@
     "sensor.preheat_progress": { state: "unavailable", unit: "%" },
     "sensor.end_time":         { state: new Date(Date.now() + 305e3).toISOString() },
     "sensor.probe0_temp":      { state: "41.5", unit: "°C" },
-    "sensor.probe0_setpoint":  { state: "63", unit: "°C" },
+    // Cooking to a doneness preset rather than a plain temperature.
+    "sensor.probe0_setpoint":  { state: "63", unit: "°C",
+      attrs: { target_mode: "preset", preset_index: 3,
+               protein: "Beef", doneness: "MedRare" } },
     "sensor.probe0_progress":  { state: "44", unit: "%" },
     "sensor.probe1_temp":      { state: "unavailable" },
     "sensor.probe1_setpoint":  { state: "unavailable" },
